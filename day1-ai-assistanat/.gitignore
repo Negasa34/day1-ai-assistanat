@@ -1,0 +1,26 @@
+# Environment
+.venv/
+venv/
+env/
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Local database and uploaded data
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Workspace temporary files
+workspace/.tmp/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
