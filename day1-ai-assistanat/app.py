@@ -3,6 +3,7 @@
 import hashlib
 import re
 import uuid
+from pathlib import Path
 
 from typing import Dict, Optional
 
@@ -17,11 +18,14 @@ from config import (
     REQUEST_TIMEOUT_SECONDS,
     TEMPERATURE,
     MAX_RESPONSE_TOKENS,
+    AI_MODES,
 )
 
 from ollama_client import OllamaClient, OllamaError
 
-from ai_agent import prepare_messages, get_system_prompt
+from agent import OdaaCodingAgent, ToolRegistry
+from tools.folder_browser import FolderBrowser, FolderBrowserError
+from tools.file_tools import WorkspaceError
 
 from memory_store import (
     initialize_database,
@@ -69,6 +73,11 @@ client = OllamaClient(
     REQUEST_TIMEOUT_SECONDS,
 )
 
+agent = OdaaCodingAgent(
+    ollama_client=client,
+    tool_registry=ToolRegistry(),
+)
+
 initialize_database()
 
 
@@ -89,12 +98,44 @@ DEFAULT_STATE = {
     "generated_pdf_title": None,
     "generated_pdf_content": None,
     "generated_pdf_bytes": None,
+    "browse_directory": str(Path.home()),
+    "browser_folder": None,
+    "browser_folder_directory": None,
+    "browser_drive": None,
+    "browser_notice": None,
+    "selected_workspace": "",
+    "project_summary": None,
+    "project_selected_file": None,
+    "proposed_edit": None,
 }
 
 for key, value in DEFAULT_STATE.items():
 
     if key not in st.session_state:
         st.session_state[key] = value
+
+if (
+    st.session_state.selected_workspace
+):
+    try:
+        cached_summary = st.session_state.project_summary
+        if (
+            cached_summary is not None
+            and cached_summary.workspace
+            == str(Path(st.session_state.selected_workspace).resolve())
+        ):
+            agent.set_workspace(
+                st.session_state.selected_workspace,
+                summary=cached_summary,
+            )
+        else:
+            st.session_state.project_summary = agent.set_workspace(
+                st.session_state.selected_workspace
+            )
+        st.session_state.workspace_restore_error = None
+    except (OSError, ValueError, WorkspaceError, FolderBrowserError) as error:
+        st.session_state.workspace_restore_error = str(error)
+        st.session_state.project_summary = None
 
 if not st.session_state.current_chat_id:
 
@@ -208,7 +249,7 @@ def _render_sidebar() -> tuple:
             key="new_chat",
             icon=":material/add_comment:",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         ):
             _start_new_chat()
 
@@ -218,6 +259,7 @@ def _render_sidebar() -> tuple:
 
         page_icons = {
             "chat": ":material/code:",
+            "project": ":material/folder:",
             "history": ":material/history:",
             "reader": ":material/picture_as_pdf:",
             "generator": ":material/description:",
@@ -226,6 +268,7 @@ def _render_sidebar() -> tuple:
 
         for page_key in (
             "chat",
+            "project",
             "history",
             "reader",
             "generator",
@@ -241,7 +284,7 @@ def _render_sidebar() -> tuple:
                     if st.session_state.selected_page == page_key
                     else "secondary"
                 ),
-                use_container_width=True,
+                width="stretch",
             ):
 
                 st.session_state.selected_page = page_key
@@ -326,12 +369,7 @@ def _render_sidebar() -> tuple:
 
         st.caption("AI MODE")
 
-        ai_modes = [
-            "General Assistant",
-            "Coding Agent",
-            "Learning Tutor",
-            "Document Assistant",
-        ]
+        ai_modes = AI_MODES
 
         st.selectbox(
             "Choose AI mode",
@@ -356,7 +394,7 @@ def _render_sidebar() -> tuple:
             translate("clear_chat"),
             key="clear_chat",
             icon=":material/delete_outline:",
-            use_container_width=True,
+            width="stretch",
             disabled=not st.session_state.messages,
         ):
 
@@ -391,15 +429,11 @@ def _generate_text(
 
     language = language or st.session_state.interface_language
 
-    system_prompt = get_system_prompt(
-        language=language,
-        mode=st.session_state.ai_mode,
-    )
-
-    return client.generate(
+    return agent.generate(
         model=model,
         prompt=prompt,
-        system_prompt=system_prompt,
+        language=language,
+        mode=st.session_state.ai_mode,
     )
 
 
@@ -501,17 +535,40 @@ def _render_chat(
 
         try:
 
-            prepared_messages = prepare_messages(
+            agent.prepare_plan(
+                instruction=prompt,
+                language=st.session_state.interface_language,
+                mode=st.session_state.ai_mode,
+            )
+
+            prepared_messages = agent.prepare_messages(
                 st.session_state.messages,
                 language=st.session_state.interface_language,
                 mode=st.session_state.ai_mode,
             )
 
+            if st.session_state.selected_workspace:
+                project_context = agent.project_context(prompt)
+                if project_context:
+                    prepared_messages.insert(
+                        1,
+                        {
+                            "role": "system",
+                            "content": (
+                                "PROJECT CONTEXT FOR THIS REQUEST:\n"
+                                "Use only safe workspace context below. "
+                                "Never claim a file was changed unless a "
+                                "file tool succeeded.\n\n"
+                                + project_context
+                            ),
+                        },
+                    )
+
             with st.spinner(
                 f"{selected_model} is thinking..."
             ):
 
-                for text_chunk in client.stream_chat(
+                for text_chunk in agent.stream_chat(
                     model=selected_model,
                     messages=prepared_messages,
                     temperature=TEMPERATURE,
@@ -604,7 +661,7 @@ def _render_chat_history() -> None:
             if st.button(
                 translate("open_chat"),
                 key=f"open-{conversation['id']}",
-                use_container_width=True,
+                width="stretch",
             ):
 
                 _open_saved_chat(
@@ -617,7 +674,7 @@ def _render_chat_history() -> None:
                 "🗑️",
                 key=f"delete-{conversation['id']}",
                 help="Delete conversation",
-                use_container_width=True,
+                width="stretch",
             ):
 
                 delete_conversation(
@@ -638,6 +695,396 @@ def _render_chat_history() -> None:
                 st.rerun()
 
         st.divider()
+
+
+# =========================================================
+# PROJECT WORKSPACE
+# =========================================================
+
+def _clean_generated_file(text: str) -> str:
+    """Remove one optional Markdown code fence around complete file content."""
+    text = text.strip()
+    lines = text.splitlines()
+
+    if (
+        len(lines) >= 2
+        and lines[0].startswith("```")
+        and lines[-1].strip() == "```"
+    ):
+        return "\n".join(lines[1:-1]) + "\n"
+
+    return text + ("\n" if text else "")
+
+
+def _render_folder_browser() -> None:
+    """Render a stateful, direct-child Windows-compatible folder browser."""
+    try:
+        browser = FolderBrowser(
+            current_directory=st.session_state.browse_directory,
+        )
+    except FolderBrowserError as error:
+        st.warning(str(error))
+        try:
+            browser = FolderBrowser()
+            st.session_state.browse_directory = str(
+                browser.current_directory
+            )
+        except FolderBrowserError as home_error:
+            st.error(str(home_error))
+            return
+
+    st.subheader("Browse folders")
+    st.code(str(browser.current_directory), language="text")
+    if st.session_state.browser_notice:
+        st.success(st.session_state.browser_notice)
+        st.session_state.browser_notice = None
+
+    drive_options = [str(root) for root in browser.drive_roots]
+    if len(drive_options) > 1:
+        current_anchor = str(browser.current_directory.anchor)
+        default_drive = next(
+            (
+                option for option in drive_options
+                if option.casefold() == current_anchor.casefold()
+            ),
+            drive_options[0],
+        )
+        if st.session_state.browser_drive not in drive_options:
+            st.session_state.browser_drive = default_drive
+
+        with st.container(horizontal=True):
+            st.selectbox(
+                "Windows drive",
+                options=drive_options,
+                key="browser_drive",
+            )
+            if st.button(
+                "Open drive",
+                icon=":material/hard_drive:",
+            ):
+                try:
+                    browser.switch_drive(st.session_state.browser_drive)
+                    st.session_state.browse_directory = str(
+                        browser.current_directory
+                    )
+                    st.rerun()
+                except FolderBrowserError as error:
+                    st.error(str(error))
+
+    with st.container(horizontal=True):
+        if st.button(
+            "Back",
+            icon=":material/arrow_back:",
+        ):
+            try:
+                browser.back()
+                st.session_state.browse_directory = str(
+                    browser.current_directory
+                )
+                st.rerun()
+            except FolderBrowserError as error:
+                st.error(str(error))
+
+        if st.button(
+            "Home",
+            icon=":material/home:",
+        ):
+            try:
+                browser.home()
+                st.session_state.browse_directory = str(
+                    browser.current_directory
+                )
+                st.rerun()
+            except FolderBrowserError as error:
+                st.error(str(error))
+
+        if st.button(
+            "Select This Folder",
+            icon=":material/folder_open:",
+            type="primary",
+        ):
+            try:
+                selected = browser.select_current()
+                summary = agent.set_workspace(str(selected))
+                st.session_state.selected_workspace = str(selected)
+                st.session_state.project_summary = summary
+                st.session_state.workspace_restore_error = None
+                st.session_state.proposed_edit = None
+                st.success(f"Selected workspace: {selected}")
+            except (FolderBrowserError, WorkspaceError, OSError, ValueError) as error:
+                st.error(str(error))
+
+    try:
+        folders = browser.list_directories()
+    except FolderBrowserError as error:
+        st.error(str(error))
+        folders = []
+
+    options = [""] + folders
+    current_directory = str(browser.current_directory)
+    if (
+        st.session_state.browser_folder_directory
+        != current_directory
+    ):
+        st.session_state.browser_folder = ""
+        st.session_state.browser_folder_directory = current_directory
+    elif st.session_state.browser_folder not in options:
+        st.session_state.browser_folder = ""
+
+    with st.container(horizontal=True):
+        st.selectbox(
+            "Subfolders",
+            options=options,
+            format_func=lambda value: value or "Choose a folder",
+            key="browser_folder",
+            disabled=not folders,
+        )
+
+        if st.button(
+            "Open folder",
+            icon=":material/folder_open:",
+            disabled=not st.session_state.browser_folder,
+        ):
+            try:
+                browser.enter(st.session_state.browser_folder)
+                st.session_state.browse_directory = str(
+                    browser.current_directory
+                )
+                st.rerun()
+            except FolderBrowserError as error:
+                st.error(str(error))
+
+    new_folder = st.text_input(
+        "New folder name",
+        key="create_workspace_folder_name",
+        help="Creates a folder in the directory currently shown above.",
+    )
+    create_folder = st.button(
+        "Create folder and open it",
+        icon=":material/create_new_folder:",
+        key="create_workspace_folder_button",
+    )
+
+    if create_folder:
+        try:
+            browser.create_directory(new_folder)
+            browser.enter(new_folder.strip())
+            st.session_state.browse_directory = str(
+                browser.current_directory
+            )
+            st.session_state.browser_notice = (
+                "Folder created. Select This Folder to use it."
+            )
+            st.rerun()
+        except FolderBrowserError as error:
+            st.error(str(error))
+
+
+def _render_project_workspace(
+    selected_model: Optional[str],
+) -> None:
+    st.title("Project workspace")
+    st.caption(
+        "Explicit workspace selection. No files outside the workspace "
+        "or secret files are accessible."
+    )
+
+    _render_folder_browser()
+
+    if not st.session_state.selected_workspace:
+        st.info("Use Select This Folder to activate the displayed directory.")
+        return
+
+    summary = st.session_state.project_summary
+    if summary is None:
+        if st.session_state.get("workspace_restore_error"):
+            st.error(st.session_state.workspace_restore_error)
+        return
+
+    st.divider()
+    col_project, col_languages = st.columns(2)
+    with col_project:
+        st.write(
+            f"**Selected workspace:** `{st.session_state.selected_workspace}`"
+        )
+        st.write(
+            "**Project type:** "
+            + ", ".join(summary.project_types)
+        )
+        st.write(
+            "**Frameworks:** "
+            + (", ".join(summary.frameworks) or "Not detected")
+        )
+    with col_languages:
+        st.write(
+            "**Languages:** "
+            + (", ".join(summary.languages) or "Not detected")
+        )
+        st.write(
+            f"**Readable files:** {len(summary.readable_files)}"
+        )
+        st.write(
+            f"**Important files:** {len(summary.important_files)}"
+        )
+
+    tree_tab, edit_tab, create_tab = st.tabs([
+        "Project tree",
+        "Propose edit",
+        "Create file",
+    ])
+
+    with tree_tab:
+        st.subheader("Files available to the agent")
+        st.code(
+            "\n".join(summary.readable_files[:500])
+            or "No readable project files detected.",
+            language="text",
+        )
+
+        if summary.important_files:
+            st.subheader("Important files")
+            st.write("\n".join(
+                f"- `{path}`"
+                for path in summary.important_files
+            ))
+
+    with edit_tab:
+        if not summary.readable_files:
+            st.info("No readable files are available.")
+        else:
+            selected_file = st.selectbox(
+                "File to edit",
+                options=summary.readable_files,
+                key="project_selected_file",
+            )
+
+            try:
+                original = agent.file_tools.read_text(selected_file)
+            except Exception as error:
+                st.error(str(error))
+                return
+
+            st.code(original[:20000], language="text")
+
+            instruction = st.text_area(
+                "Describe the requested change",
+                key="project_edit_instruction",
+                height=120,
+            )
+
+            if st.button(
+                "Generate proposed change",
+                icon=":material/auto_awesome:",
+                type="primary",
+                disabled=selected_model is None or not instruction.strip(),
+            ):
+                prompt = (
+                    "Modify the supplied file exactly as requested.\n"
+                    "Return the complete updated file only.\n"
+                    "Do not include explanations or Markdown code fences.\n"
+                    "Preserve unrelated code.\n"
+                    "If the request is unsafe or unclear, return the original "
+                    "file unchanged and explain only in a comment.\n\n"
+                    f"Requested change:\n{instruction.strip()}\n\n"
+                    f"Original file: {selected_file}\n\n"
+                    f"{original}"
+                )
+                try:
+                    proposed = _clean_generated_file(
+                        agent.generate(
+                            model=selected_model,
+                            prompt=prompt,
+                            language=st.session_state.interface_language,
+                            mode="Coding Agent",
+                        )
+                    )
+                    proposal = agent.file_tools.propose_edit(
+                        selected_file,
+                        proposed,
+                    )
+                    st.session_state.proposed_edit = {
+                        "path": selected_file,
+                        "original": proposal.original,
+                        "proposed": proposal.proposed,
+                        "diff": proposal.unified_diff,
+                    }
+                except Exception as error:
+                    st.error(str(error))
+
+            proposed_edit = st.session_state.proposed_edit
+            if proposed_edit:
+                st.subheader("Unified diff")
+                st.code(
+                    proposed_edit["diff"] or "No text changes.",
+                    language="diff",
+                )
+
+                proposed_text = st.text_area(
+                    "Approved file content",
+                    value=proposed_edit["proposed"],
+                    height=350,
+                    key="approved_edit_content",
+                )
+
+                with st.container(horizontal=True):
+                    if st.button(
+                        "Reject",
+                        icon=":material/cancel:",
+                    ):
+                        st.session_state.proposed_edit = None
+                        st.rerun()
+
+                    if st.button(
+                        "Apply approved change",
+                        icon=":material/check:",
+                        type="primary",
+                    ):
+                        try:
+                            agent.file_tools.apply_edit(
+                                proposed_edit["path"],
+                                proposed_text,
+                                approved=True,
+                                original_content=proposed_edit["original"],
+                            )
+                            st.session_state.proposed_edit = None
+                            st.success(
+                                f"Updated {proposed_edit['path']}."
+                            )
+                            st.session_state.project_summary = (
+                                agent.project_scanner.scan()
+                            )
+                        except Exception as error:
+                            st.error(str(error))
+
+    with create_tab:
+        new_path = st.text_input(
+            "New file path",
+            key="new_project_file",
+        )
+        new_content = st.text_area(
+            "File content",
+            key="new_project_file_content",
+            height=250,
+        )
+
+        if st.button(
+            "Create file",
+            icon=":material/add:",
+            type="primary",
+            disabled=not new_path.strip(),
+        ):
+            try:
+                agent.file_tools.create_file(
+                    new_path.strip(),
+                    new_content,
+                    overwrite=False,
+                )
+                st.success(f"Created {new_path.strip()}.")
+                st.session_state.project_summary = (
+                    agent.project_scanner.scan()
+                )
+            except Exception as error:
+                st.error(str(error))
 
 
 # =========================================================
@@ -1140,6 +1587,12 @@ selected_page, selected_model = _render_sidebar()
 if selected_page == "chat":
 
     _render_chat(
+        selected_model
+    )
+
+elif selected_page == "project":
+
+    _render_project_workspace(
         selected_model
     )
 

@@ -28,7 +28,10 @@ DEFAULT_MODEL = os.getenv(
 )
 
 REQUEST_TIMEOUT_SECONDS = int(
-    os.getenv("OLLAMA_TIMEOUT", "180")
+    os.getenv(
+        "OLLAMA_TIMEOUT",
+        os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"),
+    )
 )
 
 # AI configuration

@@ -107,8 +107,8 @@ The existing environment variables remain supported:
 
 ```text
 OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.2
-OLLAMA_TIMEOUT_SECONDS=120
+OLLAMA_MODEL=qwen2.5-coder:7b
+OLLAMA_TIMEOUT=180
 ```
 
 Copy `.env.example` to `.env` if you want to set these locally, and set
@@ -120,6 +120,17 @@ default when present.
 ## How it works
 
 - `config.py` loads local settings from environment variables or `.env`.
+- `agent.py` provides the core agent, a controlled tool registry, execution
+  planning and Ollama chat orchestration. No filesystem or terminal tools are
+  registered outside the selected workspace in this phase.
+- `tools/file_tools.py` provides workspace-restricted read, list, create and
+  approved-edit operations.
+- `tools/folder_browser.py` provides local folder navigation, drive selection,
+  Back/Home, and safe creation of new workspace directories.
+- `tools/project_scanner.py` detects project structure, languages, frameworks
+  and safe source context.
+- `ai_agent.py` provides consistent Afaan Oromoo/English prompts and the four
+  unified AI modes.
 - `ollama_client.py` calls the Ollama HTTP API. The existing streaming chat
   implementation is reused for chat and both PDF features.
 - `pdf_generator.py` turns generated text into a formatted PDF in memory.
@@ -149,6 +160,8 @@ pages in the sidebar.
 ```text
 day1-ai-assistanat/
 ├── app.py
+├── agent.py
+├── ai_agent.py
 ├── config.py
 ├── ollama_client.py
 ├── pdf_generator.py

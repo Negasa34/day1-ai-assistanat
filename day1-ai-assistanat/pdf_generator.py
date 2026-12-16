@@ -8,7 +8,12 @@ Supports Afaan Oromoo Latin characters and English.
 
 import re
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
+
+from reportlab import __file__ as reportlab_init
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
@@ -57,7 +62,7 @@ def _add_page_number(canvas, document):
 
     page_number = canvas.getPageNumber()
 
-    canvas.setFont("Helvetica", 8)
+    canvas.setFont("OdaaUnicode", 8)
     canvas.setFillColor(colors.HexColor("#64748b"))
 
     canvas.drawString(
@@ -85,16 +90,58 @@ def _add_page_number(canvas, document):
     canvas.restoreState()
 
 
+def _find_unicode_font() -> Path:
+    """Find an installed TTF font that supports Afaan Oromoo Latin text."""
+    candidates = [
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/calibri.ttf"),
+        Path(reportlab_init).parent / "fonts" / "Vera.ttf",
+    ]
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    raise PDFGenerationError(
+        "Unicode TrueType font PDF uumuuuf hin argamne."
+    )
+
+
+def _find_unicode_bold_font() -> Path:
+    """Find a matching bold TTF font."""
+    candidates = [
+        Path("C:/Windows/Fonts/arialbd.ttf"),
+        Path("C:/Windows/Fonts/calibrib.ttf"),
+        Path(reportlab_init).parent / "fonts" / "VeraBd.ttf",
+    ]
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    return _find_unicode_font()
+
+
 def _make_styles():
     """Create document styles."""
 
     styles = getSampleStyleSheet()
 
+    font_regular = _find_unicode_font()
+    font_bold = _find_unicode_bold_font()
+
+    pdfmetrics.registerFont(
+        TTFont("OdaaUnicode", str(font_regular))
+    )
+    pdfmetrics.registerFont(
+        TTFont("OdaaUnicode-Bold", str(font_bold))
+    )
+
     styles.add(
         ParagraphStyle(
             name="OdaaTitle",
             parent=styles["Title"],
-            fontName="Helvetica-Bold",
+            fontName="OdaaUnicode-Bold",
             fontSize=21,
             leading=28,
             alignment=TA_CENTER,
@@ -107,7 +154,7 @@ def _make_styles():
         ParagraphStyle(
             name="OdaaHeading1",
             parent=styles["Heading1"],
-            fontName="Helvetica-Bold",
+            fontName="OdaaUnicode-Bold",
             fontSize=16,
             leading=21,
             textColor=colors.HexColor("#1e40af"),
@@ -121,7 +168,7 @@ def _make_styles():
         ParagraphStyle(
             name="OdaaHeading2",
             parent=styles["Heading2"],
-            fontName="Helvetica-Bold",
+            fontName="OdaaUnicode-Bold",
             fontSize=12,
             leading=17,
             textColor=colors.HexColor("#334155"),
@@ -135,7 +182,7 @@ def _make_styles():
         ParagraphStyle(
             name="OdaaBody",
             parent=styles["BodyText"],
-            fontName="Helvetica",
+            fontName="OdaaUnicode",
             fontSize=10,
             leading=16,
             alignment=TA_LEFT,
@@ -375,7 +422,9 @@ def create_pdf(title: str, content: str) -> bytes:
 
     try:
         if not isinstance(title, str) or not title.strip():
-            title = "OdaaCoding Document"
+            raise PDFGenerationError(
+                "Mata-dureen PDF duwwaa ta'uu hin qabu."
+            )
 
         if not isinstance(content, str) or not content.strip():
             raise PDFGenerationError(

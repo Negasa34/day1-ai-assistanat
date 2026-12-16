@@ -19,15 +19,28 @@ class PDFChunk:
     text: str
 
 
+@dataclass
+class PDFPage:
+    """A page of extracted PDF text."""
+
+    page_number: int
+    text: str
+
+
 def extract_pdf_pages(
     pdf_bytes: bytes,
     filename: str = "document.pdf",
-) -> List[dict]:
+) -> List[PDFPage]:
     """Extract text from every PDF page."""
 
     if not pdf_bytes:
         raise PDFReaderError(
             "PDF file duwwaa dha."
+        )
+
+    if not filename.lower().endswith(".pdf"):
+        raise PDFReaderError(
+            "PDF file with .pdf extension fayyadami."
         )
 
     try:
@@ -47,10 +60,10 @@ def extract_pdf_pages(
             text = page.extract_text() or ""
 
             pages.append(
-                {
-                    "page_number": index + 1,
-                    "text": text.strip(),
-                }
+                PDFPage(
+                    page_number=index + 1,
+                    text=text.strip(),
+                )
             )
 
         if not pages:
@@ -58,7 +71,7 @@ def extract_pdf_pages(
                 "PDF kana keessaa fuulli tokko illee hin argamne."
             )
 
-        if not any(page["text"] for page in pages):
+        if not any(page.text for page in pages):
             raise PDFReaderError(
                 "PDF kana keessaa barruun hin argamne. "
                 "Tarii scanned PDF ta'uu danda'a; OCR barbaachisa."
@@ -81,9 +94,9 @@ def chunk_pdf_pages(
 ) -> List[PDFChunk]:
     """Combine PDF pages into manageable text chunks."""
 
-    if max_chars < 500:
+    if max_chars < 50:
         raise ValueError(
-            "max_chars must be at least 500."
+            "max_chars must be at least 50."
         )
 
     chunks = []
@@ -93,13 +106,40 @@ def chunk_pdf_pages(
     current_length = 0
 
     for page in pages:
-
-        page_text = page.get("text", "").strip()
+        if isinstance(page, PDFPage):
+            page_text = page.text.strip()
+            page_number = page.page_number
+        elif isinstance(page, dict):
+            page_text = page.get("text", "").strip()
+            page_number = page["page_number"]
+        else:
+            continue
 
         if not page_text:
             continue
 
-        page_number = page["page_number"]
+        if len(page_text) > max_chars:
+            if current_text:
+                chunks.append(
+                    PDFChunk(
+                        page_numbers=tuple(current_pages),
+                        text="\n\n".join(current_text),
+                    )
+                )
+                current_text = []
+                current_pages = []
+                current_length = 0
+
+            body_limit = max(1, max_chars - len(f"[Page {page_number}]\n"))
+            for start in range(0, len(page_text), body_limit):
+                part = page_text[start:start + body_limit]
+                chunks.append(
+                    PDFChunk(
+                        page_numbers=(page_number,),
+                        text=f"[Page {page_number}]\n{part}",
+                    )
+                )
+            continue
 
         if (
             current_text

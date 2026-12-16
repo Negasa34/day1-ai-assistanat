@@ -72,7 +72,7 @@ class PDFReaderTests(unittest.TestCase):
         writer.add_blank_page(width=200, height=200)
         writer.write(output)
 
-        with self.assertRaisesRegex(PDFReaderError, "No selectable text"):
+        with self.assertRaisesRegex(PDFReaderError, "No selectable text|barruun hin argamne"):
             extract_pdf_pages(output.getvalue(), "blank.pdf")
 
     def test_selects_relevant_chunks_for_document_question(self):
