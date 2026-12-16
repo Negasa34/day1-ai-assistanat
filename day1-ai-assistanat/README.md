@@ -14,7 +14,7 @@ services are used.
 ## Requirements
 
 - Windows 10 or later
-- Python 3.9 or later
+- Python 3.11 or later
 - Ollama for Windows and a locally installed model
 
 ## Install and run (Windows PowerShell)
@@ -69,10 +69,10 @@ Open the local URL printed by Streamlit, usually `http://localhost:8501`.
 
 The chat streams responses from the selected locally installed Ollama model.
 Use **New Chat** to start a conversation and **Chat History** to revisit chats
-during the current Streamlit session. Conversation history is kept in memory
-only. The welcome screen includes Afaan Oromoo and English; Settings lets you
-change interface labels and switch between dark and light themes. Interface
-language selection does not change or train the AI model.
+during the current Streamlit session. Conversations are stored in SQLite. The
+welcome screen includes Afaan Oromoo and English; Settings lets you change
+interface labels and switch between dark and light themes. Interface language
+selection does not change or train the AI model.
 
 ### AI PDF Generator
 
@@ -117,9 +117,43 @@ Copy `.env.example` to `.env` if you want to set these locally, and set
 The model selector lists models installed in Ollama, preferring the configured
 default when present.
 
+## Deploy on Streamlit Community Cloud
+
+1. Push this repository to GitHub without `.env`, `.streamlit/secrets.toml`,
+   local databases, uploaded PDFs, or `.venv`. The repository's `.gitignore`
+   excludes these local files.
+2. In Streamlit Community Cloud, create an app from this repository and set
+   **Main file path** to `day1-ai-assistanat/app.py`. The pinned
+   `day1-ai-assistanat/requirements.txt` is alongside the entry point and is
+   used to install its Python dependencies.
+3. Before sharing the app, open its **Secrets** settings and add:
+
+   ```toml
+   ODAACODING_PUBLIC_DEPLOYMENT = true
+   ```
+
+   This enables public mode, which removes project browsing and file editing.
+   Do not add credentials or private data to the repository.
+4. Choose a Community Cloud-supported Python version compatible with the
+   pinned packages, then deploy.
+
+Community Cloud does not connect to Ollama running on a visitor's computer.
+Its `localhost` is the app container, and this project does not configure or
+call any hosted model endpoint. When Ollama is unreachable, the app clearly
+reports that local AI inference is not connected; chat and AI-powered PDF
+generation/analysis require running OdaaCoding locally with Ollama. The PDF
+Reader can still extract text, and the PDF tools remain available in the UI.
+
+In public mode, chat history uses a separate temporary SQLite file for each
+Streamlit session under the system temporary directory. It is not durable and
+may be removed when the app restarts or sleeps. Uploaded PDFs and generated
+PDFs are handled in memory and are not written to the project. Local mode
+continues to use the usual `data/odaacoding.db` and local workspace features.
+
 ## How it works
 
-- `config.py` loads local settings from environment variables or `.env`.
+- `config.py` loads settings from environment variables or local `.env`, and
+  switches to temporary, session-scoped storage in public deployment mode.
 - `agent.py` provides the core agent, a controlled tool registry, execution
   planning and Ollama chat orchestration. No filesystem or terminal tools are
   registered outside the selected workspace in this phase.

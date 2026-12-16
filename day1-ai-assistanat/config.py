@@ -1,6 +1,7 @@
 """Application configuration for OdaaCoding."""
 
 import os
+import tempfile
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -15,6 +16,14 @@ load_dotenv(BASE_DIR / ".env")
 APP_NAME = "OdaaCoding"
 APP_DESCRIPTION = "Your Local AI Coding Agent"
 APP_TAGLINE = "Code. Learn. Build. Innovate."
+
+# Public deployments must opt in explicitly, for example through Streamlit
+# Community Cloud secrets. The app entry point also supports this setting as
+# an environment variable for local testing.
+PUBLIC_DEPLOYMENT = os.getenv(
+    "ODAACODING_PUBLIC_DEPLOYMENT",
+    "",
+).strip().lower() in {"1", "true", "yes", "on"}
 
 # Ollama configuration
 OLLAMA_BASE_URL = os.getenv(
@@ -48,18 +57,23 @@ TEMPERATURE = float(
 )
 
 # Local database
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+if PUBLIC_DEPLOYMENT:
+    DATA_DIR = Path(tempfile.gettempdir()) / "odaacoding"
+else:
+    DATA_DIR = BASE_DIR / "data"
 
 DATABASE_PATH = DATA_DIR / "odaacoding.db"
 
 # Workspace directory for coding projects
 WORKSPACE_DIR = BASE_DIR / "workspace"
-WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Upload directory
 UPLOAD_DIR = DATA_DIR / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+if not PUBLIC_DEPLOYMENT:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Supported languages
 SUPPORTED_LANGUAGES = [

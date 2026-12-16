@@ -1,27 +1,58 @@
 """SQLite conversation storage for OdaaCoding."""
 
+import hashlib
 import sqlite3
 import uuid
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
-from config import DATABASE_PATH
+from config import DATABASE_PATH, PUBLIC_DEPLOYMENT
+
+_database_scope: ContextVar[Optional[str]] = ContextVar(
+    "odaacoding_database_scope",
+    default=None,
+)
 
 
-def _connect():
+def set_database_scope(scope: Optional[str]) -> None:
+    """Set the current Streamlit session's isolated database scope."""
+
+    _database_scope.set(scope)
+
+
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
     """Create a database connection."""
 
+    scope = _database_scope.get()
+    if scope:
+        scope_hash = hashlib.sha256(scope.encode("utf-8")).hexdigest()
+        database_path = DATABASE_PATH.with_name(
+            f"{DATABASE_PATH.stem}-{scope_hash}{DATABASE_PATH.suffix}"
+        )
+    elif PUBLIC_DEPLOYMENT:
+        raise RuntimeError(
+            "A session-specific database scope is required in public mode."
+        )
+    else:
+        database_path = DATABASE_PATH
+
+    database_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(
-        DATABASE_PATH,
+        database_path,
         timeout=20,
     )
 
-    connection.row_factory = sqlite3.Row
-
-    connection.execute("PRAGMA foreign_keys = ON")
-
-    return connection
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def initialize_database() -> None:

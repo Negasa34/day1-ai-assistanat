@@ -1,6 +1,7 @@
 """Main Streamlit application for OdaaCoding."""
 
 import hashlib
+import os
 import re
 import uuid
 from pathlib import Path
@@ -8,6 +9,30 @@ from pathlib import Path
 from typing import Dict, Optional
 
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
+
+
+def _public_deployment_enabled() -> bool:
+    """Read the deployment flag from the environment or Streamlit secrets."""
+
+    setting = os.getenv("ODAACODING_PUBLIC_DEPLOYMENT")
+    if setting is None:
+        try:
+            setting = st.secrets.get("ODAACODING_PUBLIC_DEPLOYMENT", "")
+        except StreamlitSecretNotFoundError:
+            setting = ""
+
+    return str(setting).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+PUBLIC_DEPLOYMENT = _public_deployment_enabled()
+if PUBLIC_DEPLOYMENT:
+    os.environ["ODAACODING_PUBLIC_DEPLOYMENT"] = "true"
 
 from config import (
     APP_NAME,
@@ -19,6 +44,7 @@ from config import (
     TEMPERATURE,
     MAX_RESPONSE_TOKENS,
     AI_MODES,
+    PUBLIC_DEPLOYMENT as CONFIG_PUBLIC_DEPLOYMENT,
 )
 
 from ollama_client import OllamaClient, OllamaError
@@ -35,6 +61,7 @@ from memory_store import (
     list_conversations,
     get_conversation,
     delete_conversation,
+    set_database_scope,
 )
 
 from pdf_generator import (
@@ -55,6 +82,8 @@ from ui import (
     render_brand,
     translate,
 )
+
+PUBLIC_DEPLOYMENT = PUBLIC_DEPLOYMENT or CONFIG_PUBLIC_DEPLOYMENT
 
 
 # =========================================================
@@ -78,8 +107,6 @@ agent = OdaaCodingAgent(
     tool_registry=ToolRegistry(),
 )
 
-initialize_database()
-
 
 # =========================================================
 # SESSION STATE
@@ -98,7 +125,9 @@ DEFAULT_STATE = {
     "generated_pdf_title": None,
     "generated_pdf_content": None,
     "generated_pdf_bytes": None,
-    "browse_directory": str(Path.home()),
+    "browse_directory": (
+        "" if PUBLIC_DEPLOYMENT else str(Path.home())
+    ),
     "browser_folder": None,
     "browser_folder_directory": None,
     "browser_drive": None,
@@ -114,9 +143,23 @@ for key, value in DEFAULT_STATE.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
-if (
-    st.session_state.selected_workspace
-):
+if PUBLIC_DEPLOYMENT:
+    st.session_state.selected_workspace = ""
+    st.session_state.project_summary = None
+    st.session_state.proposed_edit = None
+    if st.session_state.selected_page == "project":
+        st.session_state.selected_page = "chat"
+
+if PUBLIC_DEPLOYMENT:
+    if "database_scope" not in st.session_state:
+        st.session_state.database_scope = uuid.uuid4().hex
+    set_database_scope(st.session_state.database_scope)
+else:
+    set_database_scope(None)
+
+initialize_database()
+
+if not PUBLIC_DEPLOYMENT and st.session_state.selected_workspace:
     try:
         cached_summary = st.session_state.project_summary
         if (
@@ -266,14 +309,17 @@ def _render_sidebar() -> tuple:
             "settings": ":material/settings:",
         }
 
-        for page_key in (
+        page_keys = (
             "chat",
-            "project",
             "history",
             "reader",
             "generator",
             "settings",
-        ):
+        )
+        if not PUBLIC_DEPLOYMENT:
+            page_keys = ("chat", "project", *page_keys[1:])
+
+        for page_key in page_keys:
 
             if st.button(
                 translate(page_key),
@@ -304,14 +350,19 @@ def _render_sidebar() -> tuple:
         selected_model = None
 
         if connection_error:
-
-            st.error(
-                translate("offline")
-            )
-
-            st.caption(
-                connection_error
-            )
+            if PUBLIC_DEPLOYMENT:
+                st.warning(
+                    "Local AI inference is not connected. "
+                    "Streamlit Community Cloud cannot reach Ollama "
+                    "running on your computer. Run OdaaCoding locally "
+                    "with Ollama to use chat and AI-powered PDF features.",
+                    title="Ollama is unavailable",
+                )
+            else:
+                st.error(
+                    translate("offline")
+                )
+                st.caption(connection_error)
 
         elif available_models:
 
@@ -360,10 +411,14 @@ def _render_sidebar() -> tuple:
                 )
 
         else:
-
-            st.warning(
-                "No Ollama models are installed."
-            )
+            if PUBLIC_DEPLOYMENT:
+                st.warning(
+                    "Local AI inference is not connected because no "
+                    "Ollama models are available to this app.",
+                    title="Ollama is unavailable",
+                )
+            else:
+                st.warning("No Ollama models are installed.")
 
         st.divider()
 
@@ -883,6 +938,10 @@ def _render_folder_browser() -> None:
 def _render_project_workspace(
     selected_model: Optional[str],
 ) -> None:
+    if PUBLIC_DEPLOYMENT:
+        st.warning("Local workspace browsing is disabled in public mode.")
+        return
+
     st.title("Project workspace")
     st.caption(
         "Explicit workspace selection. No files outside the workspace "
@@ -1148,12 +1207,18 @@ def _render_settings(
         f"**AI Model:** `{selected_model or DEFAULT_MODEL}`"
     )
 
-    st.write(
-        f"**Ollama URL:** `{OLLAMA_BASE_URL}`"
-    )
+    if PUBLIC_DEPLOYMENT:
+        st.write("**Local AI inference:** Not connected")
+    else:
+        st.write(f"**Ollama URL:** `{OLLAMA_BASE_URL}`")
 
     st.write(
-        "**Storage:** Local SQLite database"
+        (
+            "**Storage:** Temporary, session-isolated SQLite "
+            "on the deployment filesystem"
+            if PUBLIC_DEPLOYMENT
+            else "**Storage:** Local SQLite database"
+        )
     )
 
 
@@ -1592,9 +1657,10 @@ if selected_page == "chat":
 
 elif selected_page == "project":
 
-    _render_project_workspace(
-        selected_model
-    )
+    if PUBLIC_DEPLOYMENT:
+        st.warning("Local workspace browsing is disabled in public mode.")
+    else:
+        _render_project_workspace(selected_model)
 
 elif selected_page == "history":
 
